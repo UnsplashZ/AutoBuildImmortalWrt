@@ -1,0 +1,163 @@
+name: Build N1 Minimal (24.10.x + Tailscale + momo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      luci_version:
+        description: "ImmortalWrt 24.10.x 版本"
+        required: true
+        default: "24.10.7"
+        type: choice
+        options:
+          - 24.10.7
+          - 24.10.6
+          - 24.10.5
+          - 24.10.2
+      openwrt_kernel:
+        description: "内核系列（自动选择该系列最新的 flippy 内核）"
+        required: true
+        default: "6.18.y"
+        type: choice
+        options:
+          - 6.18.y
+          - 6.12.y
+          - 6.6.y
+          - 6.1.y
+      tailscale_version:
+        description: "Tailscale 版本（latest 表示构建时自动获取最新稳定版，也可填具体版本号如 1.106.6）"
+        required: false
+        default: "latest"
+        type: string
+      bypass_ip:
+        description: "N1 旁路由管理地址（需与主路由同网段）"
+        required: true
+        default: "192.168.10.2"
+        type: string
+      main_router_ip:
+        description: "主路由地址（N1 的网关和上游 DNS）"
+        required: true
+        default: "192.168.10.1"
+        type: string
+      builder_name:
+        description: "设置打包作者的名称"
+        required: false
+        default: "wukongdaily"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Validate IP inputs
+        run: |
+          ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+          for value in "${{ inputs.bypass_ip }}" "${{ inputs.main_router_ip }}"; do
+            if ! [[ "$value" =~ $ip_re ]]; then
+              echo "Invalid IP address: $value"
+              exit 1
+            fi
+          done
+
+      - name: Prepare uci-defaults for bypass router
+        run: |
+          mkdir -p n1/uci-defaults
+          sed \
+            -e "s|@BYPASS_IP@|${{ inputs.bypass_ip }}|g" \
+            -e "s|@MAIN_ROUTER_IP@|${{ inputs.main_router_ip }}|g" \
+            n1/99-n1-bypass.tpl > n1/uci-defaults/99-n1-bypass
+          chmod +x n1/uci-defaults/99-n1-bypass
+          cat n1/uci-defaults/99-n1-bypass
+
+      - name: Resolve latest flippy kernel
+        id: kernel
+        run: |
+          set -euo pipefail
+          series="${{ inputs.openwrt_kernel }}"
+          prefix="${series%.y}"
+          assets="$(curl -fsSL --retry 3 --retry-delay 5 https://github.com/breakingbadboy/OpenWrt/releases/expanded_assets/kernel_stable)"
+          version="$(printf '%s\n' "$assets" | grep -oE "${prefix}\.[0-9]+\.tar\.gz" | sed 's/\.tar\.gz$//' | sort -urV | head -n1 || true)"
+          if [ -z "$version" ]; then
+            echo "Unable to find a kernel for series ${series}"
+            exit 1
+          fi
+          echo "Latest flippy kernel for ${series}: ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Set executable permissions
+        run: chmod +x n1/build-minimal.sh
+
+      - name: Build minimal rootfs with ImageBuilder
+        env:
+          TAILSCALE_VERSION: ${{ inputs.tailscale_version }}
+        run: |
+          mkdir -p bin
+          docker run --rm -i --user root \
+            -v "${{ github.workspace }}/bin:/home/build/immortalwrt/bin" \
+            -v "${{ github.workspace }}/n1/uci-defaults:/home/build/immortalwrt/files/etc/uci-defaults" \
+            -v "${{ github.workspace }}/arch/arch.conf:/home/build/immortalwrt/files/etc/opkg/arch.conf" \
+            -v "${{ github.workspace }}/n1/build-minimal.sh:/home/build/immortalwrt/build.sh" \
+            -e PROFILE=generic \
+            -e ROOTFS_PARTSIZE=1024 \
+            -e TAILSCALE_VERSION="$TAILSCALE_VERSION" \
+            "immortalwrt/imagebuilder:armsr-armv8-openwrt-${{ inputs.luci_version }}" \
+            /bin/bash /home/build/immortalwrt/build.sh
+
+      - name: Find rootfs.tar.gz
+        id: find_rootfs
+        run: |
+          ROOTFS_FILE=$(find bin/targets/armsr/armv8/ -type f -name "*rootfs.tar.gz" | head -n1 || true)
+          echo "Found rootfs: $ROOTFS_FILE"
+          if [ -z "$ROOTFS_FILE" ] || [ ! -f "$ROOTFS_FILE" ]; then
+            echo "rootfs.tar.gz not found"
+            find bin -type f | sort
+            exit 1
+          fi
+          echo "file=$ROOTFS_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Package armsr-armv8 as ImmortalWrt for Phicomm N1
+        uses: wukongdaily/flippy-openwrt-actions@master
+        env:
+          OPENWRT_ARMVIRT: ${{ steps.find_rootfs.outputs.file }}
+          PACKAGE_SOC: s905d
+          KERNEL_VERSION_NAME: ${{ steps.kernel.outputs.version }}
+          KERNEL_AUTO_LATEST: "false"
+          KERNEL_REPO_URL: "breakingbadboy/OpenWrt"
+          WHOAMI: ${{ inputs.builder_name }}
+
+      - name: Rename generated image
+        id: rename
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=( ${{ env.PACKAGED_OUTPUTPATH }}/*.img.gz )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No .img.gz file generated"
+            ls -la "${{ env.PACKAGED_OUTPUTPATH }}" || true
+            exit 1
+          fi
+          FILE="${files[0]}"
+          KERNEL_TAG=$(basename "$FILE" | grep -oP 'k\d+\.\d+\.\d+' | head -n1 || true)
+          if [ -z "$KERNEL_TAG" ]; then
+            echo "Unable to extract kernel version from $(basename "$FILE")"
+            exit 1
+          fi
+          NEW_NAME="immortalwrt-${{ inputs.luci_version }}-phicomm-n1-minimal-btrfs-${KERNEL_TAG}.img.gz"
+          sudo mv "$FILE" "${{ env.PACKAGED_OUTPUTPATH }}/$NEW_NAME"
+          echo "image=$NEW_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "${{ env.PACKAGED_OUTPUTPATH }}"
+
+      - name: Upload firmware to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: phicomm-n1-minimal
+          name: ImmortalWrt Minimal for Phicomm N1
+          body_path: ${{ github.workspace }}/n1/info-minimal.md
+          files: ${{ env.PACKAGED_OUTPUTPATH }}/${{ steps.rename.outputs.image }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,58 @@
+#!/bin/sh
+# First-boot configuration for Phicomm N1 as a home bypass router.
+# The workflow substitutes the management IP and main router IP before building.
+
+# config_generate normally runs before uci-defaults and creates network.lan (br-lan).
+# Only create it here as a fallback.
+if ! uci -q get network.lan >/dev/null; then
+	uci set network.lan=interface
+	uci set network.lan.device='eth0'
+fi
+uci -q get dhcp.lan >/dev/null || uci set dhcp.lan=dhcp
+
+uci -q batch <<-EOF
+	set network.lan.proto='static'
+	set network.lan.ipaddr='@BYPASS_IP@'
+	set network.lan.netmask='255.255.255.0'
+	set network.lan.gateway='@MAIN_ROUTER_IP@'
+	set network.lan.dns='@MAIN_ROUTER_IP@'
+	set network.lan.delegate='0'
+	delete network.lan.ip6assign
+	commit network
+
+	set dhcp.lan.ignore='1'
+	set dhcp.lan.dhcpv4='disabled'
+	set dhcp.lan.dhcpv6='disabled'
+	set dhcp.lan.ra='disabled'
+	set dhcp.lan.ndp='disabled'
+	# Upstream DNS is the main router on the LAN; allow it to return LAN addresses.
+	set dhcp.@dnsmasq[0].rebind_protection='0'
+	commit dhcp
+
+	set firewall.@defaults[0].input='ACCEPT'
+	set firewall.@defaults[0].output='ACCEPT'
+	set firewall.@defaults[0].forward='ACCEPT'
+	set firewall.@defaults[0].flow_offloading='0'
+	set firewall.@defaults[0].flow_offloading_hw='0'
+	set firewall.@defaults[0].fullcone='0'
+	set firewall.@defaults[0].fullcone6='0'
+	commit firewall
+EOF
+
+# Remove unused WAN sections (single-NIC bypass router).
+for section in network.wan network.wan6 dhcp.wan; do
+	uci -q delete "${section}"
+done
+uci -q commit network
+uci -q commit dhcp
+
+# The community Tailscale UI expects service_enabled/disable_magic_dns, while the
+# official package's default config does not define them. Keep the service enabled
+# and MagicDNS off by default so Tailscale does not take over dnsmasq/momo DNS.
+if uci -q get tailscale.settings >/dev/null; then
+	uci -q set tailscale.settings.service_enabled='1'
+	uci -q set tailscale.settings.disable_magic_dns='1'
+	uci -q commit tailscale
+fi
+
+exit 0
