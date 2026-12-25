@@ -7,7 +7,8 @@
 - 管理地址：`192.168.10.2/24`（由 workflow 输入的 `bypass_ip` 决定）
 - 网关 / 上游 DNS：`192.168.10.1`（由 `main_router_ip` 决定）
 - 网口：`eth0`（系统默认通过 `br-lan` 桥接 `eth0`）
-- DHCP 服务：已关闭（旁路由不分配地址）
+- 本机 IPv6：已启用 `lan6` 接口（绑定 `@lan`，DHCPv6/SLAAC 客户端，不请求前缀委派，关闭源地址策略路由，忽略上游 IPv6 DNS），供 N1 本机的 momo（连接 IPv6 代理节点）和 Tailscale 使用；如需手动指定固定 IPv6 地址，可在 LuCI `网络 -> 接口 -> LAN6` 改为静态地址
+- DHCP 服务：已关闭（DHCPv4/DHCPv6/RA/NDP 均关闭，旁路由不向局域网分配地址）
 - 防火墙默认策略：input/output/forward 均为 ACCEPT；flow offloading 和 fullcone 已关闭
 - 用户名：`root`，密码：`password`（首次登录后请修改）
 - Tailscale 服务默认启用，MagicDNS 默认关闭（避免接管 dnsmasq/momo 的 DNS）；可在 Tailscale 页面调整
@@ -54,7 +55,9 @@
 5. 网络与 DNS：
    - 主路由 DHCP 中为 `192.168.10.2` 做静态保留，或把该地址移出地址池；N1 本身已关闭 DHCP，由主路由继续分发地址。
    - 需要走旁路由的设备把网关和 DNS 指向 `192.168.10.2`（或在主路由 DHCP 中下发），否则不会经过 N1。
-   - IPv6 注意：N1 已关闭 DHCPv6/RA/NDP；如果主路由仍然下发 IPv6，客户端的 IPv6 流量会绕过旁路由和 momo，建议在主路由关闭 IPv6，或另行配置 IPv6 代理。
+   - IPv6 注意：N1 仅作为 IPv6 客户端通过 `lan6` 获取自身 IPv6 访问能力，已关闭 DHCPv6/RA/NDP，不会给其他局域网设备下发 IPv6。
+     - 主路由若想只让 N1 拥有 IPv6、其他设备保持纯 IPv4：推荐在主路由关闭 SLAAC，仅用有状态 DHCPv6 为 N1 做静态分配（或保留 IPv6 并在主路由规则中仅放行 N1），这样运营商动态前缀变更时 N1 可自动更新；若使用固定前缀或 ULA+NAT66，可在 LuCI 将 `LAN6` 改为静态地址。
+     - 其他设备在没有 IPv6 地址时，发往 N1 的流量均为纯 IPv4，不会绕过旁路由；momo 无需开启局域网 IPv6 透明劫持。如希望网页直连优先 IPv4、同时允许代理节点走 IPv4/IPv6，可在 sing-box 的直连出站或 DNS 策略中设置 `prefer_ipv4`，节点域名解析保持双栈即可。
    - 防火墙的 flow offloading 和 fullcone 已默认关闭，请勿在 LuCI 里重新打开，否则可能绕过 momo 的透明代理规则。
 6. momo / sing-box：
    - momo 需要 sing-box >= 1.12，本固件使用官方源的 sing-box 1.12.25-r1。

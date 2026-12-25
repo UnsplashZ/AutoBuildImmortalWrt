@@ -18,6 +18,19 @@ uci -q batch <<-EOF
 	set network.lan.dns='@MAIN_ROUTER_IP@'
 	set network.lan.delegate='0'
 	delete network.lan.ip6assign
+
+	# Client-only IPv6 interface on @lan so N1 itself (momo/sing-box outbounds,
+	# Tailscale, etc.) can reach IPv6 via the main router without delegating prefixes.
+	# Works with both SLAAC and stateful DHCPv6 (including N1-only static leases);
+	# switch lan6 to proto='static' in LuCI if manually assigning a fixed IPv6 address.
+	set network.lan6=interface
+	set network.lan6.device='@lan'
+	set network.lan6.proto='dhcpv6'
+	set network.lan6.reqaddress='try'
+	set network.lan6.reqprefix='no'
+	set network.lan6.delegate='0'
+	set network.lan6.sourcefilter='0'
+	set network.lan6.peerdns='0'
 	commit network
 
 	set dhcp.lan.ignore='1'
@@ -45,6 +58,26 @@ for section in network.wan network.wan6 dhcp.wan; do
 done
 uci -q commit network
 uci -q commit dhcp
+
+# Attach lan6 to the lan firewall zone (avoiding duplicate entries).
+lan_zone=""
+idx=0
+while uci -q get "firewall.@zone[${idx}]" >/dev/null; do
+	if [ "$(uci -q get "firewall.@zone[${idx}].name")" = "lan" ]; then
+		lan_zone="firewall.@zone[${idx}]"
+		break
+	fi
+	idx=$((idx + 1))
+done
+if [ -n "${lan_zone}" ]; then
+	case " $(uci -q get "${lan_zone}.network") " in
+		*" lan6 "*) ;;
+		*)
+			uci -q add_list "${lan_zone}.network=lan6"
+			uci -q commit firewall
+			;;
+	esac
+fi
 
 # The community Tailscale UI expects service_enabled/disable_magic_dns, while the
 # official package's default config does not define them. Keep the service enabled
