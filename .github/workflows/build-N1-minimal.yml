@@ -28,6 +28,11 @@ on:
         required: false
         default: "latest"
         type: string
+      singbox_version:
+        description: "sing-box 版本（latest 表示构建时自动获取最新稳定版，也可填具体版本号如 1.14.11）"
+        required: false
+        default: "latest"
+        type: string
       bypass_ip:
         description: "N1 旁路由管理地址（需与主路由同网段）"
         required: true
@@ -95,6 +100,7 @@ jobs:
       - name: Build minimal rootfs with ImageBuilder
         env:
           TAILSCALE_VERSION: ${{ inputs.tailscale_version }}
+          SINGBOX_VERSION: ${{ inputs.singbox_version }}
         run: |
           mkdir -p bin
           docker run --rm -i --user root \
@@ -105,6 +111,7 @@ jobs:
             -e PROFILE=generic \
             -e ROOTFS_PARTSIZE=1024 \
             -e TAILSCALE_VERSION="$TAILSCALE_VERSION" \
+            -e SINGBOX_VERSION="$SINGBOX_VERSION" \
             "immortalwrt/imagebuilder:armsr-armv8-openwrt-${{ inputs.luci_version }}" \
             /bin/bash /home/build/immortalwrt/build.sh
 

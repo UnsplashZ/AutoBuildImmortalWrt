@@ -7,6 +7,7 @@ WORKDIR="/home/build/immortalwrt"
 PROFILE="${PROFILE:-generic}"
 ROOTFS_PARTSIZE="${ROOTFS_PARTSIZE:-1024}"
 TAILSCALE_VERSION="${TAILSCALE_VERSION:-latest}"
+SINGBOX_VERSION="${SINGBOX_VERSION:-latest}"
 
 echo "[n1-minimal] Building rootfs for profile: ${PROFILE}"
 
@@ -92,6 +93,47 @@ fi
 mkdir -p files/usr/sbin
 install -m 0755 "${TAILSCALE_BIN_DIR}/tailscale" files/usr/sbin/tailscale
 install -m 0755 "${TAILSCALE_BIN_DIR}/tailscaled" files/usr/sbin/tailscaled
+
+# 4) Latest sing-box musl binary. The official 24.10 feed only provides 1.12.x,
+#    while modern momo subscriptions require sing-box 1.14+ (http_clients, etc.).
+if [ "${SINGBOX_VERSION}" = "latest" ]; then
+  SINGBOX_VERSION="$(curl -fsSI --retry 3 --retry-delay 5 'https://github.com/SagerNet/sing-box/releases/latest' \
+    | awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2; exit }' \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+fi
+SINGBOX_VERSION="${SINGBOX_VERSION#v}"
+if ! [[ "${SINGBOX_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "[n1-minimal] ERROR: invalid sing-box version: ${SINGBOX_VERSION:-<empty>}"
+  exit 1
+fi
+echo "[n1-minimal] sing-box version: ${SINGBOX_VERSION}"
+
+SINGBOX_TARBALL="sing-box-${SINGBOX_VERSION}-linux-arm64-musl.tar.gz"
+SINGBOX_TMP="/tmp/singbox-pkg"
+rm -rf "${SINGBOX_TMP}"
+mkdir -p "${SINGBOX_TMP}"
+curl -fsSL --retry 3 --retry-delay 5 \
+  -o "/tmp/${SINGBOX_TARBALL}" \
+  "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/${SINGBOX_TARBALL}"
+tar -xzf "/tmp/${SINGBOX_TARBALL}" -C "${SINGBOX_TMP}"
+SINGBOX_BIN="${SINGBOX_TMP}/sing-box-${SINGBOX_VERSION}-linux-arm64-musl/sing-box"
+if [ ! -x "${SINGBOX_BIN}" ]; then
+  echo "[n1-minimal] ERROR: unexpected sing-box archive layout"
+  exit 1
+fi
+mkdir -p files/usr/bin
+install -m 0755 "${SINGBOX_BIN}" files/usr/bin/sing-box
+
+# 5) Bypass-router sysctl tuning (disable ICMP redirects + enable FQ/BBR).
+mkdir -p files/etc/sysctl.d files/etc/modules.d
+cat > files/etc/sysctl.d/99-n1-bypass.conf <<'EOF'
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.send_redirects=0
+net.ipv4.conf.br-lan.send_redirects=0
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+EOF
+echo "tcp_bbr" > files/etc/modules.d/99-bbr
 
 # momo manages its own sing-box process; disable the official sing-box service
 # (its default config starts an unnecessary shadowsocks inbound on port 8080).

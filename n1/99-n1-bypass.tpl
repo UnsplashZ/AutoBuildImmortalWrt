@@ -38,8 +38,13 @@ uci -q batch <<-EOF
 	set dhcp.lan.dhcpv6='disabled'
 	set dhcp.lan.ra='disabled'
 	set dhcp.lan.ndp='disabled'
-	# Upstream DNS is the main router on the LAN; allow it to return LAN addresses.
+	# Upstream DNS is the main router on the LAN; allow it to return LAN addresses,
+	# avoid taking over DHCP/DNS authority, and keep host /etc/resolv.conf pointing
+	# at the main router so momo can resolve subscription URLs during restarts.
 	set dhcp.@dnsmasq[0].rebind_protection='0'
+	set dhcp.@dnsmasq[0].authoritative='0'
+	set dhcp.@dnsmasq[0].dns_redirect='0'
+	set dhcp.@dnsmasq[0].localuse='0'
 	commit dhcp
 
 	set firewall.@defaults[0].input='ACCEPT'
@@ -74,9 +79,29 @@ if [ -n "${lan_zone}" ]; then
 		*" lan6 "*) ;;
 		*)
 			uci -q add_list "${lan_zone}.network=lan6"
-			uci -q commit firewall
 			;;
 	esac
+	# Single-arm bypass router: enable IPv4 masquerade and MSS clamping on lan
+	# to avoid asymmetric routing for non-proxied / Tailscale subnet traffic
+	# and PPPoE MTU issues. Does not affect IPv6 (fw4 uses masq6 separately).
+	uci -q set "${lan_zone}.masq=1"
+	uci -q set "${lan_zone}.mtu_fix=1"
+	uci -q commit firewall
+fi
+
+# Tune momo defaults for IPv4-only LAN bypass + dual-stack outbound subscriptions.
+if uci -q get momo.config >/dev/null; then
+	uci -q batch <<-EOF
+		set momo.config.scheduled_restart='1'
+		set momo.config.scheduled_restart_cron='0 5 * * *'
+		set momo.procd.rlimit_nofile_soft='65536'
+		set momo.procd.rlimit_nofile_hard='65536'
+		set momo.proxy.ipv6_proxy='0'
+		set momo.proxy.ipv6_dns_hijack='0'
+		set momo.proxy.fake_ip_ping_hijack='0'
+		set momo.log.clear_at_stop='0'
+		commit momo
+	EOF
 fi
 
 # The community Tailscale UI expects service_enabled/disable_magic_dns, while the

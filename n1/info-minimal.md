@@ -9,16 +9,18 @@
 - 网口：`eth0`（系统默认通过 `br-lan` 桥接 `eth0`）
 - 本机 IPv6：已启用 `lan6` 接口（绑定 `@lan`，DHCPv6/SLAAC 客户端，不请求前缀委派，关闭源地址策略路由，忽略上游 IPv6 DNS），供 N1 本机的 momo（连接 IPv6 代理节点）和 Tailscale 使用；如需手动指定固定 IPv6 地址，可在 LuCI `网络 -> 接口 -> LAN6` 改为静态地址
 - DHCP 服务：已关闭（DHCPv4/DHCPv6/RA/NDP 均关闭，旁路由不向局域网分配地址）
-- 防火墙默认策略：input/output/forward 均为 ACCEPT；flow offloading 和 fullcone 已关闭
+- 防火墙默认策略：input/output/forward 均为 ACCEPT；`lan` 区域已开启 IPv4 动态伪装（`masq=1`）和 MSS 钳制（`mtu_fix=1`），flow offloading 和 fullcone 已关闭
+- 内核网络调优：已预置 `send_redirects=0`（避免单臂旁路由发送 ICMP 重定向）及 `fq` + `bbr` 拥塞控制
 - 用户名：`root`，密码：`password`（首次登录后请修改）
 - Tailscale 服务默认启用，MagicDNS 默认关闭（避免接管 dnsmasq/momo 的 DNS）；可在 Tailscale 页面调整
+- `momo` 默认调优：文件句柄上限 `65536`，关闭局域网 IPv6 透明代理 / IPv6 DNS 劫持 / FakeIP Ping 劫持，停止时不清空日志；内置 `sing-box` 会在构建时自动替换为官方最新稳定版 `linux-arm64-musl`（支持 1.14+ 远程 SRS 与 `http_clients`）
 
 ## 已包含
 
 - ImmortalWrt 24.10.x 默认基础包与 LuCI（含 firewall4、dnsmasq-full、dropbear、opkg、中文语言包、包管理器）
 - `curl`、`openssh-sftp-server`
 - Tailscale：官方 init/config + 社区版 LuCI 界面（中文）+ 构建时自动获取的最新稳定版静态二进制（默认来自 `pkgs.tailscale.com`，会覆盖 24.10.7 官方源里的 1.80.3）
-- `momo` + `luci-app-momo`（sing-box 透明代理，含中文界面）
+- `momo` + `luci-app-momo`（sing-box 透明代理，含中文界面）+ 构建时自动获取的官方最新稳定版 `sing-box` 静态二进制（`linux-arm64-musl`，覆盖官方源的 1.12.x）
 - `luci-app-amlogic` + `luci-i18n-amlogic-zh-cn`（晶晨宝盒：eMMC 安装、配置备份、内核/固件管理；会额外带入 `jq`、`losetup` 等依赖）
 - eMMC 安装所需工具：`bash`、`btrfs-progs`、`dosfstools`、`fdisk`、`parted`、`pv`、`lsblk`、`uuidgen`
 - flippy N1 辅助脚本所需 Perl 运行时（`perl` + 基础 `perlbase-*` 模块）
@@ -60,8 +62,8 @@
      - 其他设备在没有 IPv6 地址时，发往 N1 的流量均为纯 IPv4，不会绕过旁路由；momo 无需开启局域网 IPv6 透明劫持。如希望网页直连优先 IPv4、同时允许代理节点走 IPv4/IPv6，可在 sing-box 的直连出站或 DNS 策略中设置 `prefer_ipv4`，节点域名解析保持双栈即可。
    - 防火墙的 flow offloading 和 fullcone 已默认关闭，请勿在 LuCI 里重新打开，否则可能绕过 momo 的透明代理规则。
 6. momo / sing-box：
-   - momo 需要 sing-box >= 1.12，本固件使用官方源的 sing-box 1.12.25-r1。
-   - dnsmasq 保持默认即可，momo 启用后会通过防火墙规则劫持 DNS；旧机上针对 mosdns/smartdns 的 `noresolv`、`server 127.0.0.1#1053` 等配置不要直接照搬。
+   - 构建时已自动集成官方最新稳定版 `sing-box`（`linux-arm64-musl`，当前 1.14.x），可直接导入使用 `http_clients` 与远程二进制 SRS 的订阅，无需手动拷贝 `.srs` 规则文件；注意不要用 `opkg upgrade sing-box` 覆盖回官方源的 1.12.x。
+   - `dnsmasq` 已默认关闭 `authoritative`、`dns_redirect` 和 `rebind_protection`，`momo` 启用后会通过防火墙规则劫持 DNS；如需避免本地 53 劫持或将 dnsmasq 直接转发至 `127.0.0.1#1053`，可在配置好订阅并启动 momo 后再调整。
    - 从旧系统迁移 momo 时可参考备份 `/etc/config/momo`、`/etc/momo/`（订阅地址含 token，注意不要公开）。
 7. 其他注意：
    - 首次登录后修改 root 密码。
